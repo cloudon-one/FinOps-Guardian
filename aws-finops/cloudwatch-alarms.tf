@@ -14,10 +14,10 @@ resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
   treat_missing_data  = "notBreaching"
 
   dimensions = {
-    FunctionName = module.lambda_function.lambda_function_name
+    FunctionName = aws_lambda_function.inventory.function_name
   }
 
-  alarm_actions = var.sns_topic_arn != "" ? [var.sns_topic_arn] : []
+  alarm_actions = [var.sns_topic_arn]
 }
 
 # Alarm for Lambda throttles
@@ -34,10 +34,10 @@ resource "aws_cloudwatch_metric_alarm" "lambda_throttles" {
   treat_missing_data  = "notBreaching"
 
   dimensions = {
-    FunctionName = module.lambda_function.lambda_function_name
+    FunctionName = aws_lambda_function.inventory.function_name
   }
 
-  alarm_actions = var.sns_topic_arn != "" ? [var.sns_topic_arn] : []
+  alarm_actions = [var.sns_topic_arn]
 }
 
 # Alarm for Lambda duration (approaching timeout)
@@ -49,43 +49,37 @@ resource "aws_cloudwatch_metric_alarm" "lambda_duration" {
   namespace           = "AWS/Lambda"
   period              = "300"
   statistic           = "Maximum"
-  threshold           = "${var.function_timeout * 1000 * 0.9}" # 90% of timeout in milliseconds
+  threshold           = var.function_timeout * 1000 * 0.9 # 90% of timeout in milliseconds
   alarm_description   = "Alert when Lambda duration approaches timeout (90% threshold)"
   treat_missing_data  = "notBreaching"
 
   dimensions = {
-    FunctionName = module.lambda_function.lambda_function_name
+    FunctionName = aws_lambda_function.inventory.function_name
   }
 
-  alarm_actions = var.sns_topic_arn != "" ? [var.sns_topic_arn] : []
+  alarm_actions = [var.sns_topic_arn]
 }
 
-# Alarm for concurrent executions (if approaching account limit)
-resource "aws_cloudwatch_metric_alarm" "lambda_concurrent_executions" {
-  alarm_name          = "${var.function_name}-concurrent-executions"
+resource "aws_cloudwatch_metric_alarm" "scheduler_failures" {
+  alarm_name          = "${var.function_name}-schedule-dropped"
   comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = "1"
-  metric_name         = "ConcurrentExecutions"
-  namespace           = "AWS/Lambda"
-  period              = "60"
-  statistic           = "Maximum"
-  threshold           = "50"
-  alarm_description   = "Alert when concurrent executions are high"
+  evaluation_periods  = 1
+  metric_name         = "InvocationDroppedCount"
+  namespace           = "AWS/Scheduler"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 0
+  alarm_description   = "Scheduler exhausted delivery retries"
   treat_missing_data  = "notBreaching"
-
-  dimensions = {
-    FunctionName = module.lambda_function.lambda_function_name
-  }
-
-  alarm_actions = var.sns_topic_arn != "" ? [var.sns_topic_arn] : []
+  dimensions          = { ScheduleGroup = aws_scheduler_schedule_group.inventory.name }
+  alarm_actions       = [var.sns_topic_arn]
 }
 
-# Alarm for invocation failures (non-200 responses)
 resource "aws_cloudwatch_metric_alarm" "lambda_invocation_failures" {
   alarm_name          = "${var.function_name}-invocation-failures"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = "1"
-  metric_name         = "DeadLetterErrors"
+  metric_name         = "DestinationDeliveryFailures"
   namespace           = "AWS/Lambda"
   period              = "300"
   statistic           = "Sum"
@@ -94,8 +88,8 @@ resource "aws_cloudwatch_metric_alarm" "lambda_invocation_failures" {
   treat_missing_data  = "notBreaching"
 
   dimensions = {
-    FunctionName = module.lambda_function.lambda_function_name
+    FunctionName = aws_lambda_function.inventory.function_name
   }
 
-  alarm_actions = var.sns_topic_arn != "" ? [var.sns_topic_arn] : []
+  alarm_actions = [var.sns_topic_arn]
 }

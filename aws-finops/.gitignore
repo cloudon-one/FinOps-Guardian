@@ -2,7 +2,6 @@
 .terraform/
 .terragrunt-cache/
 .vscode/
-.terraform.lock.hcl
 credentials.json
 .DS_Store
 certificate.crt

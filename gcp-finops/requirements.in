@@ -1,0 +1,6 @@
+google-cloud-asset==3.30.1
+google-cloud-recommender==2.18.2
+google-cloud-secret-manager==2.20.2
+google-api-core==2.19.1
+requests==2.34.2
+functions-framework>=3,<4

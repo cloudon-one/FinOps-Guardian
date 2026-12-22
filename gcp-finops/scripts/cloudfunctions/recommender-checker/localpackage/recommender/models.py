@@ -60,8 +60,6 @@ class RecommenderConfig:
     """Configuration for recommender execution."""
 
     organization_id: str
-    slack_webhook_url: Optional[str] = None
     min_cost_threshold: float = 0.0
-    use_secret_manager: bool = False
     secret_project_id: Optional[str] = None
     secret_name: Optional[str] = None

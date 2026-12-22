@@ -1,134 +1,50 @@
-# Least-privilege IAM policy for Lambda resource cleanup function
-
 data "aws_iam_policy_document" "lambda_cleanup_policy" {
-  # EC2 permissions
   statement {
-    sid    = "EC2ReadWrite"
-    effect = "Allow"
+    sid = "Inventory"
     actions = [
-      "ec2:DescribeInstances",
-      "ec2:DescribeRegions",
-      "ec2:DescribeVolumes",
-      "ec2:DescribeAddresses",
-      "ec2:StopInstances",
-      "ec2:DeleteVolume",
-      "ec2:ReleaseAddress",
-      "ec2:UnmonitorInstances",
-      "ec2:CreateTags"
+      "ec2:DescribeInstances", "ec2:DescribeRegions", "ec2:DescribeVolumes",
+      "ec2:DescribeAddresses", "elasticloadbalancing:DescribeLoadBalancers",
+      "elasticloadbalancing:DescribeTags", "rds:DescribeDBInstances",
+      "rds:DescribeDBClusters", "eks:ListClusters", "eks:ListNodegroups",
+      "eks:DescribeNodegroup", "kinesis:ListStreams", "kinesis:ListTagsForStream", "kafka:ListClustersV2",
+      "es:ListDomainNames"
     ]
     resources = ["*"]
   }
-
-  # Load Balancer permissions
   statement {
-    sid    = "ELBReadWrite"
-    effect = "Allow"
-    actions = [
-      "elasticloadbalancing:DescribeLoadBalancers",
-      "elasticloadbalancing:DeleteLoadBalancer"
-    ]
+    sid       = "ReportClaim"
+    actions   = ["dynamodb:PutItem"]
+    resources = [aws_dynamodb_table.reports.arn]
+  }
+  statement {
+    sid       = "TraceDelivery"
+    actions   = ["xray:PutTraceSegments", "xray:PutTelemetryRecords"]
     resources = ["*"]
   }
-
-  # RDS permissions
   statement {
-    sid    = "RDSReadWrite"
-    effect = "Allow"
-    actions = [
-      "rds:DescribeDBInstances",
-      "rds:DescribeDBClusters",
-      "rds:StopDBInstance",
-      "rds:StopDBCluster"
-    ]
-    resources = ["*"]
+    sid       = "Logging"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.inventory.arn}:*"]
   }
-
-  # EKS permissions
   statement {
-    sid    = "EKSReadWrite"
-    effect = "Allow"
-    actions = [
-      "eks:ListClusters",
-      "eks:DescribeCluster",
-      "eks:ListNodegroups",
-      "eks:DescribeNodegroup",
-      "eks:UpdateNodegroupConfig"
-    ]
-    resources = ["*"]
+    sid       = "FailedEvents"
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.lambda_dlq.arn]
   }
-
-  # Kinesis permissions
   statement {
-    sid    = "KinesisReadWrite"
-    effect = "Allow"
-    actions = [
-      "kinesis:ListStreams",
-      "kinesis:DeleteStream"
-    ]
-    resources = ["*"]
-  }
-
-  # MSK (Kafka) permissions
-  statement {
-    sid    = "MSKReadWrite"
-    effect = "Allow"
-    actions = [
-      "kafka:ListClusters",
-      "kafka:DeleteCluster"
-    ]
-    resources = ["*"]
-  }
-
-  # OpenSearch permissions
-  statement {
-    sid    = "OpenSearchReadWrite"
-    effect = "Allow"
-    actions = [
-      "es:ListDomainNames",
-      "es:DeleteDomain",
-      "es:DescribeDomain"
-    ]
-    resources = ["*"]
-  }
-
-  # AWS Config permissions (for resource tagging)
-  statement {
-    sid    = "ConfigRead"
-    effect = "Allow"
-    actions = [
-      "config:GetResourceConfigHistory",
-      "config:GetDiscoveredResourceCounts"
-    ]
-    resources = ["*"]
-  }
-
-  # SES permissions (for email notifications)
-  statement {
-    sid    = "SESEmail"
-    effect = "Allow"
-    actions = [
-      "ses:SendEmail",
-      "ses:SendRawEmail",
-      "ses:GetIdentityVerificationAttributes"
-    ]
-    resources = ["*"]
-  }
-
-  # CloudWatch Logs permissions (Lambda default)
-  statement {
-    sid    = "CloudWatchLogs"
-    effect = "Allow"
-    actions = [
-      "logs:CreateLogGroup",
-      "logs:CreateLogStream",
-      "logs:PutLogEvents"
-    ]
-    resources = ["arn:aws:logs:*:*:*"]
+    sid       = "Report"
+    actions   = ["ses:SendEmail"]
+    resources = [aws_ses_email_identity.email_identity.arn]
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "ses:Recipients"
+      values   = [var.to_address]
+    }
   }
 }
 
 resource "aws_iam_policy" "lambda_cleanup_policy" {
   name        = "${var.function_name}-policy"
-  description = "Least-privilege policy for AWS resource cleanup Lambda function"
+  description = "Read-only AWS inventory and scoped SES reporting"
   policy      = data.aws_iam_policy_document.lambda_cleanup_policy.json
 }

@@ -70,6 +70,7 @@ class RecommenderFactory:
                         extra={"recommender": recommender_class.__name__},
                         exc_info=True
                     )
+                    raise
             else:
                 logger.debug(
                     f"Skipping disabled recommender: {recommender_class.__name__}",

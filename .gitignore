@@ -36,12 +36,8 @@ terraform.rc
 CLAUDE.md
 gcp-finops/scripts/cloudfunctions/recommender-checker/TESTING.md
 gcp-finops/IMPROVEMENTS.md
-gcp-finops/scripts/cloudfunctions/recommender-checker/pytest.ini
 *__pycache__/
 *.pyc
-**/tests/*
-gcp-finops/backend.tf
-gcp-finops/.terraform.lock.hcl
 gcp-finops/tfplan
 gcp-finops/SUMMARY.md
 aws-finops/DEPLOYMENT.md
@@ -52,3 +48,11 @@ aws-finops/lambda-function-regions-fix.zip
 aws-finops/p1-test-response.json
 aws-finops/region-test-response.json
 aws-finops/response-fixed.json
+
+.pytest_cache/
+.coverage
+htmlcov/
+*.zip
+*.tfbackend
+.venv/
+aws-finops/builds/
