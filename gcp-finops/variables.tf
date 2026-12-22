@@ -36,10 +36,13 @@ variable "recommender_bucket" {
   description = "REQUIRED: GCS bucket to manage Cloud Function codes"
 }
 
-variable "slack_webhook_url" {
+variable "slack_secret_id" {
   type        = string
-  sensitive   = true
-  description = "REQUIRED: slack webhook URL to notify results"
+  description = "Existing Secret Manager secret ID in gcp_project. Provision its value outside OpenTofu."
+  validation {
+    condition     = can(regex("^[a-zA-Z0-9_-]{1,255}$", var.slack_secret_id))
+    error_message = "Provide a secret ID only."
+  }
 }
 
 variable "job_schedule" {
@@ -114,14 +117,17 @@ variable "mig_rightsize_recommender_enabled" {
   description = "OPTIONAL: Option to enable MIG machine type right-sizing Recommender"
 }
 
-variable "use_secret_manager" {
-  type        = bool
-  default     = false
-  description = "OPTIONAL: Use Secret Manager for Slack webhook URL instead of environment variable"
-}
-
 variable "min_cost_threshold" {
   type        = number
   default     = 0
   description = "OPTIONAL: Minimum cost threshold for recommendations (skip recommendations below this value)"
+}
+
+variable "notification_channels" {
+  type        = list(string)
+  description = "Existing Cloud Monitoring notification channel resource names."
+  validation {
+    condition     = length(var.notification_channels) > 0 && alltrue([for channel in var.notification_channels : can(regex("^projects/[^/]+/notificationChannels/[0-9]+$", channel))])
+    error_message = "Supply at least one Monitoring notification channel."
+  }
 }

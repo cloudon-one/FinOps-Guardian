@@ -1,10 +1,10 @@
 terraform {
-  required_version = ">= 1.3"
+  required_version = "~> 1.13.12"
 
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 5.0"
+      version = "~> 6.75.0"
     }
   }
 }
@@ -21,5 +21,17 @@ provider "aws" {
 
   default_tags {
     tags = var.default_tags
+  }
+}
+
+provider "aws" {
+  alias  = "ses"
+  region = var.ses_region
+
+  dynamic "assume_role" {
+    for_each = var.assume_role_arn != null ? [var.assume_role_arn] : []
+    content {
+      role_arn = assume_role.value
+    }
   }
 }

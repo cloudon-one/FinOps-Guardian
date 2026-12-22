@@ -10,22 +10,18 @@ resource "google_service_account" "recommender_service_account" {
 }
 
 locals {
-  permissions = toset([
-    "roles/cloudasset.viewer",
-    "roles/recommender.computeViewer",
-    "roles/recommender.cloudsqlViewer",
-    "roles/recommender.iamViewer",
-    "roles/storage.objectCreator",
-    "roles/recommender.cloudAssetInsightsViewer",
-    "roles/recommender.billingAccountCudViewer",
-    "roles/recommender.ucsViewer",
-    "roles/recommender.projectCudViewer",
-    "roles/recommender.productSuggestionViewer",
-    "roles/recommender.firewallViewer",
-    "roles/recommender.errorReportingViewer",
-    "roles/recommender.dataflowDiagnosticsViewer",
-    "roles/recommender.containerDiagnosisViewer"
+  compute_enabled = anytrue([
+    var.idle_vm_recommender_enabled, var.idle_disk_recommender_enabled,
+    var.idle_image_recommender_enabled, var.idle_ip_recommender_enabled,
+    var.rightsize_vm_recommender_enabled, var.mig_rightsize_recommender_enabled
   ])
+  permissions = toset(compact([
+    "roles/cloudasset.viewer",
+    local.compute_enabled ? "roles/recommender.computeViewer" : "",
+    var.idle_sql_recommender_enabled || var.rightsize_sql_recommender_enabled ? "roles/recommender.cloudsqlViewer" : "",
+    var.commitment_use_recommender_enabled ? "roles/recommender.ucsViewer" : "",
+    var.billing_use_recommender_enabled ? "roles/recommender.projectCudViewer" : ""
+  ]))
 }
 
 # IAM - Organization level (only if scan_scope is organization)
@@ -53,8 +49,14 @@ resource "google_pubsub_topic" "recommender_checker_topic" {
 }
 
 data "archive_file" "recommender_checker_archive" {
-  type        = "zip"
-  source_dir  = "${path.module}/scripts/cloudfunctions/recommender-checker"
+  type = "zip"
+  dynamic "source" {
+    for_each = setunion(fileset("${path.module}/scripts/cloudfunctions/recommender-checker", "**/*.py"), toset(["requirements.txt"]))
+    content {
+      filename = source.value
+      content  = file("${path.module}/scripts/cloudfunctions/recommender-checker/${source.value}")
+    }
+  }
   output_path = "${path.module}/scripts/cloudfunctions/recommender-checker.zip"
 }
 
@@ -65,6 +67,7 @@ resource "google_storage_bucket" "org_recommender" {
   location                    = var.bucket_location != "" ? var.bucket_location : var.gcp_region
   project                     = var.gcp_project
   uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
 
   versioning {
     enabled = true
@@ -80,36 +83,33 @@ resource "google_storage_bucket" "org_recommender" {
   }
 }
 resource "google_storage_bucket_object" "recommender_checker_object" {
-  name   = "terraform/cloudfunctions/recommender-checker-${data.archive_file.recommender_checker_archive.output_md5}.zip"
+  name   = "terraform/cloudfunctions/recommender-checker-${data.archive_file.recommender_checker_archive.output_sha256}.zip"
   bucket = google_storage_bucket.org_recommender.name
   source = data.archive_file.recommender_checker_archive.output_path
 }
 
 # Cloud Function
-# Secret Manager for Slack webhook (optional)
-resource "google_secret_manager_secret" "slack_webhook" {
-  count     = var.use_secret_manager ? 1 : 0
-  project   = var.gcp_project
-  secret_id = "slack-webhook-url"
-
-  replication {
-    auto {}
+# Retire old state bindings without destroying the live webhook.
+removed {
+  from = google_secret_manager_secret_version.slack_webhook_version
+  lifecycle {
+    destroy = false
   }
-
-  depends_on = [google_project_service.recommender_service]
+}
+removed {
+  from = google_secret_manager_secret.slack_webhook
+  lifecycle {
+    destroy = false
+  }
+}
+moved {
+  from = google_secret_manager_secret_iam_member.function_secret_accessor[0]
+  to   = google_secret_manager_secret_iam_member.function_secret_accessor
 }
 
-resource "google_secret_manager_secret_version" "slack_webhook_version" {
-  count       = var.use_secret_manager ? 1 : 0
-  secret      = google_secret_manager_secret.slack_webhook[0].id
-  secret_data = var.slack_webhook_url
-}
-
-# IAM for Cloud Function to access secret
 resource "google_secret_manager_secret_iam_member" "function_secret_accessor" {
-  count     = var.use_secret_manager ? 1 : 0
   project   = var.gcp_project
-  secret_id = google_secret_manager_secret.slack_webhook[0].secret_id
+  secret_id = var.slack_secret_id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.recommender_service_account.email}"
 }
@@ -136,30 +136,30 @@ resource "google_cloudfunctions_function" "recommender_checker_func" {
     }
   }
 
-  environment_variables = merge(
-    {
-      GCP_PROJECT                        = var.gcp_project
-      SCAN_SCOPE                         = var.scan_scope
-      ORGANIZATION_ID                    = var.organization_id
-      MIN_COST_THRESHOLD                 = var.min_cost_threshold
-      USE_SECRET_MANAGER                 = var.use_secret_manager
-      IDLE_VM_RECOMMENDER_ENABLED        = var.idle_vm_recommender_enabled
-      IDLE_SQL_RECOMMENDER_ENABLED       = var.idle_sql_recommender_enabled
-      IDLE_DISK_RECOMMENDER_ENABLED      = var.idle_disk_recommender_enabled
-      IDLE_IMAGE_RECOMMENDER_ENABLED     = var.idle_image_recommender_enabled
-      IDLE_IP_RECOMMENDER_ENABLED        = var.idle_ip_recommender_enabled
-      RIGHTSIZE_VM_RECOMMENDER_ENABLED   = var.rightsize_vm_recommender_enabled
-      RIGHTSIZE_SQL_RECOMMENDER_ENABLED  = var.rightsize_sql_recommender_enabled
-      MIG_RIGHTSIZE_RECOMMENDER_ENABLED  = var.mig_rightsize_recommender_enabled
-      COMMITMENT_USE_RECOMMENDER_ENABLED = var.commitment_use_recommender_enabled
-      BILLING_USE_RECOMMENDER_ENABLED    = var.billing_use_recommender_enabled
-    },
-    var.use_secret_manager ? {
-      SLACK_WEBHOOK_SECRET_NAME = google_secret_manager_secret_version.slack_webhook_version[0].name
-    } : {
-      SLACK_HOOK_URL = var.slack_webhook_url
+  environment_variables = {
+    GCP_PROJECT                        = var.gcp_project
+    SCAN_SCOPE                         = var.scan_scope
+    ORGANIZATION_ID                    = var.organization_id
+    MIN_COST_THRESHOLD                 = var.min_cost_threshold
+    SLACK_WEBHOOK_SECRET_NAME          = "projects/${var.gcp_project}/secrets/${var.slack_secret_id}/versions/latest"
+    IDLE_VM_RECOMMENDER_ENABLED        = var.idle_vm_recommender_enabled
+    IDLE_SQL_RECOMMENDER_ENABLED       = var.idle_sql_recommender_enabled
+    IDLE_DISK_RECOMMENDER_ENABLED      = var.idle_disk_recommender_enabled
+    IDLE_IMAGE_RECOMMENDER_ENABLED     = var.idle_image_recommender_enabled
+    IDLE_IP_RECOMMENDER_ENABLED        = var.idle_ip_recommender_enabled
+    RIGHTSIZE_VM_RECOMMENDER_ENABLED   = var.rightsize_vm_recommender_enabled
+    RIGHTSIZE_SQL_RECOMMENDER_ENABLED  = var.rightsize_sql_recommender_enabled
+    MIG_RIGHTSIZE_RECOMMENDER_ENABLED  = var.mig_rightsize_recommender_enabled
+    COMMITMENT_USE_RECOMMENDER_ENABLED = var.commitment_use_recommender_enabled
+    BILLING_USE_RECOMMENDER_ENABLED    = var.billing_use_recommender_enabled
+  }
+  depends_on = [google_secret_manager_secret_iam_member.function_secret_accessor]
+  lifecycle {
+    precondition {
+      condition     = var.scan_scope != "organization" || can(regex("^[0-9]+$", var.organization_id))
+      error_message = "Organization scanning requires an organization ID."
     }
-  )
+  }
   service_account_email = google_service_account.recommender_service_account.email
 }
 

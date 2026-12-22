@@ -7,17 +7,9 @@ to detect cost optimization opportunities across the GCP organization.
 import logging
 from typing import Any
 
-from google.cloud import logging as cloud_logging
 from localpackage.recommender.factory import RecommenderFactory
 
-# Setup Cloud Logging
-try:
-    client = cloud_logging.Client()
-    client.setup_logging()
-except Exception:
-    # Fallback to standard logging if Cloud Logging is not available
-    pass
-
+# Cloud Functions collects stderr. Avoid network access during import.
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
@@ -78,6 +70,8 @@ def check_recommender(_event: Any, context: Any) -> None:
             }
         )
 
+        if total_failed:
+            raise RuntimeError(f"{total_failed} recommender(s) failed")
     except Exception as e:
         logger.error(
             f"Critical error in check_recommender: {e}",

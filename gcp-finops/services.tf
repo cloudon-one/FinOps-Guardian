@@ -1,6 +1,7 @@
 locals {
   services = toset([
     "cloudasset.googleapis.com",
+    "monitoring.googleapis.com",
     "cloudbuild.googleapis.com",
     "cloudfunctions.googleapis.com",
     "cloudscheduler.googleapis.com",

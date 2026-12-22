@@ -1,8 +1,8 @@
-import json
+import time
 import logging
 import os
 from typing import List, Optional, TypedDict
-from urllib.request import Request, urlopen
+import requests
 
 from google.api_core import retry
 from google.api_core.exceptions import GoogleAPIError
@@ -40,12 +40,11 @@ class Recommender:
         self.ignore_descriptions = ignore_descriptions or [""]
 
         # Support both organization and project level scanning
-        self.scan_scope = os.environ.get("SCAN_SCOPE", "organization").lower()
+        self.scan_scope = os.environ.get("SCAN_SCOPE", "project").lower()
         self.organization_id = os.environ.get("ORGANIZATION_ID", "")
         self.project_id = os.environ.get("GCP_PROJECT", "")
         self.min_cost_threshold = float(os.environ.get("MIN_COST_THRESHOLD", "0"))
         self._cached_webhook_url: Optional[str] = None
-        self._webhook_url_resolved = False
 
         logger.info(
             f"Initialized {self.__class__.__name__}",
@@ -146,8 +145,7 @@ class Recommender:
                     "recommender_id": self.recommender_id
                 }
             )
-            # Return empty list instead of raising to continue processing other projects
-            return []
+            raise
 
     def _extract_project_info(self, asset: ResourceSearchResult) -> ProjectInfo:
         """Extract project information from asset.
@@ -185,6 +183,7 @@ class Recommender:
             duration=duration_str,
             total_cost=total_cost
         )
+
     def _generate_slack_payload(
         self, project: str, recommendation: Recommendation
     ) -> SlackPayload:
@@ -222,63 +221,36 @@ class Recommender:
         payload: SlackPayload = {"text": message}
         return payload
 
-    def _get_slack_webhook_url(self) -> Optional[str]:
-        """Get Slack webhook URL from environment or Secret Manager.
-
-        Caches the resolved URL after first retrieval.
-
-        Returns:
-            Slack webhook URL or None
-        """
-        if self._webhook_url_resolved:
+    def _get_slack_webhook_url(self) -> str:
+        if self._cached_webhook_url:
             return self._cached_webhook_url
-
-        # Try Secret Manager first
-        use_secret_manager = os.environ.get("USE_SECRET_MANAGER", "false").lower() == "true"
-        if use_secret_manager:
-            try:
-                secret_name = os.environ.get("SLACK_WEBHOOK_SECRET_NAME")
-                if secret_name:
-                    sm_client = secretmanager.SecretManagerServiceClient()
-                    response = sm_client.access_secret_version(name=secret_name)
-                    self._cached_webhook_url = response.payload.data.decode("UTF-8")
-                    self._webhook_url_resolved = True
-                    logger.info("Retrieved Slack webhook from Secret Manager")
-                    return self._cached_webhook_url
-            except Exception as e:
-                logger.warning(f"Failed to retrieve secret from Secret Manager: {e}")
-
-        # Fallback to environment variable
-        self._cached_webhook_url = os.environ.get("SLACK_HOOK_URL")
-        self._webhook_url_resolved = True
-        return self._cached_webhook_url
+        secret = os.environ["SLACK_WEBHOOK_SECRET_NAME"]
+        response = secretmanager.SecretManagerServiceClient().access_secret_version(
+            name=secret, timeout=5, retry=None
+        )
+        url = response.payload.data.decode().strip()
+        if not url.startswith("https://hooks.slack.com/services/"):
+            raise ValueError("Invalid Slack webhook destination")
+        self._cached_webhook_url = url
+        return url
 
     def _post_slack_message(self, payload: SlackPayload) -> None:
-        """Post message to Slack.
-
-        Args:
-            payload: SlackPayload dictionary
-        """
-        slack_hook_url = self._get_slack_webhook_url()
-        if slack_hook_url is None:
-            logger.info("No Slack webhook configured, skipping notification")
-            return
-
-        try:
-            req = Request(
-                slack_hook_url,
-                json.dumps(payload).encode("UTF-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urlopen(req) as response:
-                response.read()
-                logger.info("Message posted to Slack successfully")
-        except Exception as e:
-            logger.error(
-                f"Failed to post message to Slack: {e}",
-                extra={"payload": payload},
-                exc_info=True
-            )
+        """Retry explicit transient responses only. An ambiguous timeout may have delivered."""
+        url = self._get_slack_webhook_url()
+        for attempt in range(3):
+            try:
+                response = requests.post(url, json=payload, timeout=(3, 5), allow_redirects=False)
+            except requests.RequestException:
+                # The underlying exception can include the secret URL.
+                raise RuntimeError("Slack request failed") from None
+            if response.status_code == 200 and response.text.strip() == "ok":
+                return
+            if response.status_code not in (429, 502, 503, 504) or attempt == 2:
+                raise RuntimeError(f"Slack delivery failed (HTTP {response.status_code})")
+            delay = response.headers.get("Retry-After", "")
+            if delay.isdigit() and int(delay) > 5:
+                raise RuntimeError("Slack retry exceeds delivery budget")
+            time.sleep(int(delay) if delay.isdigit() else 2 ** attempt)
 
     def _process_recommendations(
         self, project_name: str, recommendations: RepeatedComposite
@@ -297,7 +269,7 @@ class Recommender:
             # Calculate cost impact
             cost_impact = self._calculate_cost_impact(recommendation)
 
-            # Skip if below threshold (per user's CLAUDE.md: never include <2% savings)
+            # Apply the configured absolute cost threshold.
             if cost_impact.total_cost < self.min_cost_threshold:
                 logger.debug(
                     f"Skipping recommendation below cost threshold",
@@ -338,9 +310,14 @@ class Recommender:
             assets_list = self._search_assets()
 
             total_recommendations = 0
+            scanned = set()
             for asset in assets_list:
                 project_info = self._extract_project_info(asset)
 
+                scope = (project_info.number, asset.location)
+                if scope in scanned:
+                    continue
+                scanned.add(scope)
                 recommendations = self._list_recommendations(
                     project_info.number, asset.location
                 )
